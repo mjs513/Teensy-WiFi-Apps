@@ -19,8 +19,8 @@
 #define TX2 21  // Connect to Teensy 4.1 RX
 #elif defined(ARDUINO_XIAO_ESP32C5)
 #define serialPort Serial1
-#define RX2 12  //Serial5 TX on T4.1
-#define TX2 8   // Serial5 RX on T4.1
+#define RX2 D2  //Serial5 TX on T4.1 -12
+#define TX2 D1   // Serial5 RX on T4.1 -8
 #elif defined(ARDUINO_XIAO_ESP32C6)
 #define RX2 1  //Serial5 TX on T4.1
 #define TX2 2  // Serial5 RX on T4.1
@@ -246,6 +246,7 @@ bool sendAirQualityRequest() {
 // -------------------------------------------------------------------
 // Stream Processor & Data Emitter
 // -------------------------------------------------------------------
+#if 0
 bool processIncomingStream(const char* typeLabel) {
   if (!client.connected() && client.available() == 0) {
     return true; 
@@ -260,10 +261,10 @@ bool processIncomingStream(const char* typeLabel) {
   // Find end of HTTP headers (\r\n\r\n)
   if (client.find("\r\n\r\n")) {
     String payload = "";
-    payload.reserve(3072); // Pre-allocate heap to avoid fragmentation
+    payload.reserve(10*1024); // Pre-allocate heap to avoid fragmentation
 
     uint32_t start = millis();
-    while ((client.connected() || client.available()) && (millis() - start < 3000)) {
+    while ((client.connected() || client.available()) && (millis() - start < 10000)) {
       while (client.available()) {
         payload += (char)client.read();
       }
@@ -301,7 +302,197 @@ bool processIncomingStream(const char* typeLabel) {
   client.stop();
   return false;
 }
+#else
+bool processIncomingStream(const char* typeLabel) {
 
+  if (!client.connected() && client.available() == 0) {
+    return true;
+  }
+
+  // Wait briefly for incoming HTTP data
+  uint32_t timeout = millis();
+
+  while (client.available() == 0 &&
+         (millis() - timeout < 2000)) {
+    delay(10);
+  }
+
+  // Find end of HTTP headers (\r\n\r\n)
+  if (client.find("\r\n\r\n")) {
+
+    #define JSON_BUFFER_SIZE (10 * 1024)
+
+    char* json_buffer = (char*)malloc(JSON_BUFFER_SIZE);
+
+    if (json_buffer == nullptr) {
+      Serial.println("[ESP32] JSON buffer allocation failed!");
+      client.stop();
+      return false;
+    }
+
+    int bracket_level = 0;
+    size_t buffer_index = 0;
+
+    bool json_started = false;
+    bool json_complete = false;
+    bool buffer_overflow = false;
+    bool in_string = false;
+    bool escaped = false;
+
+    // Wait for initial payload bytes
+    uint32_t start = millis();
+
+    while (client.available() == 0 &&
+           (millis() - start < 1500)) {
+      delay(10);
+    }
+
+    // Read JSON payload
+    uint32_t overall_start = millis();
+
+    while (millis() - overall_start < 10000) {
+
+      while (client.available() > 0) {
+
+        char c = client.read();
+
+        // Check buffer capacity
+        if (buffer_index >= JSON_BUFFER_SIZE) {
+          buffer_overflow = true;
+          break;
+        }
+
+        json_buffer[buffer_index++] = c;
+
+        // Track JSON structure, ignoring braces inside strings
+        if (in_string) {
+          if (escaped) {
+            escaped = false;
+          }
+          else if (c == '\\') {
+            escaped = true;
+          }
+          else if (c == '"') {
+            in_string = false;
+          }
+        }
+        else {
+          if (c == '"') {
+            in_string = true;
+          }
+          else if (c == '{') {
+            bracket_level++;
+            json_started = true;
+          }
+          else if (c == '}') {
+            bracket_level--;
+
+            if (json_started && bracket_level == 0) {
+              json_complete = true;
+              break;
+            }
+          }
+        }
+      }
+
+      if (json_complete || buffer_overflow) {
+        break;
+      }
+
+      // Wait for additional incoming bytes
+      start = millis();
+
+      while (client.available() == 0 &&
+             client.connected() &&
+             (millis() - start < 1000)) {
+        delay(10);
+      }
+
+      if (client.available() == 0) {
+        break;
+      }
+    }
+
+    Serial.printf(
+      "[ESP32] JSON bytes: %u, bracket level: %d\n",
+      (unsigned int)buffer_index,
+      bracket_level
+    );
+
+    if (buffer_overflow) {
+      Serial.println("[ESP32] JSON buffer overflow!");
+      free(json_buffer);
+      client.stop();
+      return false;
+    }
+
+    if (!json_complete) {
+      Serial.println("[ESP32] Incomplete JSON response!");
+      free(json_buffer);
+      client.stop();
+      return false;
+    }
+
+    // Parse geocoding response when requested
+    if (strcmp(typeLabel, "CITY") == 0) {
+
+      doc.clear();
+
+      DeserializationError err =
+          deserializeJson(doc, json_buffer, buffer_index);
+
+      if (!err && doc["results"][0].containsKey("latitude")) {
+
+        weather_latitude =
+            doc["results"][0]["latitude"].as<float>();
+
+        weather_longitude =
+            doc["results"][0]["longitude"].as<float>();
+
+        if (doc["results"][0].containsKey("timezone")) {
+          weather_time_zone =
+              doc["results"][0]["timezone"].as<String>();
+        }
+
+        Serial.printf(
+          "[ESP32 Geo Update] Lat: %.4f, Lon: %.4f, TZ: %s\n",
+          weather_latitude,
+          weather_longitude,
+          weather_time_zone.c_str()
+        );
+
+      }
+      else {
+        Serial.println(
+          "[ESP32 Geo Error] Failed to extract coordinates!"
+        );
+      }
+    }
+
+    // Forward original JSON payload to Teensy 4.1
+    Serial1.print("JSON:");
+    Serial1.print(typeLabel);
+    Serial1.print(":");
+
+    // Write exact payload length without requiring null termination
+    Serial1.write(
+      (const uint8_t*)json_buffer,
+      buffer_index
+    );
+
+    Serial1.println();
+
+    // Release buffer
+    free(json_buffer);
+
+    client.stop();
+    return true;
+  }
+
+  client.stop();
+  return false;
+}
+#endif
 // -------------------------------------------------------------------
 // Arduino Setup
 // -------------------------------------------------------------------
@@ -309,14 +500,14 @@ void setup() {
 #if defined(ARDUINO_XIAO_ESP32C5)
 // Disconnect unused I/O to avoid possible conflicts
   gpio_reset_pin((gpio_num_t)D0);
-  gpio_reset_pin((gpio_num_t)D1);
-  gpio_reset_pin((gpio_num_t)D2);
+  //gpio_reset_pin((gpio_num_t)D1);  //TX
+  //gpio_reset_pin((gpio_num_t)D2);  //RX
   gpio_reset_pin((gpio_num_t)D3);
   gpio_reset_pin((gpio_num_t)D4);
   gpio_reset_pin((gpio_num_t)D5);
   gpio_reset_pin((gpio_num_t)D6);
-  //gpio_reset_pin((gpio_num_t)D7);  //Serial5
-  //gpio_reset_pin((gpio_num_t)D8);  //Serial5
+  gpio_reset_pin((gpio_num_t)D7);  //Serial5
+  gpio_reset_pin((gpio_num_t)D8);  //Serial5
   gpio_reset_pin((gpio_num_t)D9);
   gpio_reset_pin((gpio_num_t)D10);
 #elif defined(ARDUINO_XIAO_ESP32C6)

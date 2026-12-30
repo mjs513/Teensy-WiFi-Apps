@@ -1,2 +1,2 @@
-#define SSID "SSID"
-#define PASSWORD "PASSWORD"
+#define SSID "xxx"
+#define PASSWORD "xxx"

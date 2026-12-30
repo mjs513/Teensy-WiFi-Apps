@@ -2,12 +2,12 @@
 *  Setup display and touch
 ***********************************************/
 // Configre ESP32 stack
-//#define MINIDEVBOARD    //C3 on minidev board
+#define MINIDEVBOARD    //C3 on minidev board
 //#define ILI9488_DISP // esle ST7796
-#define XPT_TOUCH  //else FT6236
-//#define INVERT_ST7796_DISPLAY
+//#define XPT_TOUCH  //else FT6236
+#define INVERT_ST7796_DISPLAY
 #define USE_KEYBOARD
-//#define printForecast
+#define printForecast
 #define orientation 3  // or 1 (landscape)
 
 // Configure Display CS, DC and RST pins
@@ -255,11 +255,13 @@ void loop() {
       processIncomingStream(printCurrentData, response.substring(13));
 
       // Chain next request: HOURLY
-      ESP32SERIAL.println("CMD:DAILY");
+      ESP32SERIAL.println("CMD:HOURLY");
     } 
     else if (response.startsWith("JSON:HOURLY:")) {
       Serial.println("\n--- [HOURLY FORECAST RECEIVED] ---");
       Serial.println(response.substring(12));
+
+      processIncomingStream(printHourlyData, response.substring(12));
 
       // Chain next request: DAILY
       ESP32SERIAL.println("CMD:DAILY");
